@@ -11,7 +11,7 @@ import json
 import subprocess
 import argparse
 
-JEV_ROUTER_BIN = "/Users/rodneylewis/.local/bin/jev-router"
+JEV_ROUTER_BIN = os.environ.get("JEV_ROUTER_BIN", "jev-router")
 
 def call_jev(scenario: str, task: str, state: dict) -> dict:
     """Call installed jev-router or return None if unavailable."""

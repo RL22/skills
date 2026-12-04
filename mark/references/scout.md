@@ -22,7 +22,7 @@ Never polish a single concept upfront. Great identity design requires rapid dive
 3. **Ask the user for direction**: *"Which 2–3 metaphor territories do you want to explore?"* Halt for user confirmation.
 
 ### Step 1b: Lockup Set Check (required before drawing)
-Each concept must be cut into a lockup set from one core shape (see `/Users/rodneylewis/Sprintz/brands/dialed/.claude/worktrees/dialed-logo-design-f54ecd/brand-assets/dialed/exemplars/NOTES.md`, Altitude Realtors):
+Each concept must be cut into a lockup set from one core shape (see the brand's exemplar notes, `$BRAND_EXEMPLARS_NOTES`, for the Altitude Realtors example):
 - Declare `badge`, `stacked` and `horizontal` lockups. All use the core parts.
 - Lockups add text only (wordmark placement and gutter). A lockup that needs new shapes fails: the core is too weak.
 - A concept that cannot produce the set fails scout and is not sent to contact sheet.
