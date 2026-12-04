@@ -6,6 +6,7 @@ with graceful deterministic fallback when Jev is offline.
 """
 
 import os
+import shutil
 import sys
 import json
 import subprocess
@@ -15,7 +16,7 @@ JEV_ROUTER_BIN = os.environ.get("JEV_ROUTER_BIN", "jev-router")
 
 def call_jev(scenario: str, task: str, state: dict) -> dict:
     """Call installed jev-router or return None if unavailable."""
-    if not os.path.exists(JEV_ROUTER_BIN):
+    if shutil.which(JEV_ROUTER_BIN) is None:
         return None
     
     cmd = [
