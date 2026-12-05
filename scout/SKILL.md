@@ -1,90 +1,52 @@
 ---
 name: scout
-description: Unified /scout dispatcher — routes social intelligence work to the appropriate platform skill. Use /scout linkedin for LinkedIn network discovery and /scout twitter for X/Twitter profile and tweet intelligence. Both platforms use the capt-chrome-agent substrate and named persistent Chrome profiles.
+description: Universal social intelligence and network discovery router for LinkedIn, X/Twitter, YouTube, Instagram, GitHub, and Reddit. Use when the user runs /scout or scout, researches profiles/channels, inspects social feeds, or queues draft-only engagement.
+argument-hint: "<platform> <action> [target/query/flags]"
+metadata:
+  author: "Rodney L. Lewis"
+  version: "2.0.0"
+  standard: "agents-v1"
 ---
 
-# `/scout` — Social Intelligence Dispatcher
+# `/scout` — Universal Social Intelligence Router
 
-Routes `/scout {platform} {command}` to the correct platform-specific skill. No shared code between platforms — each skill uses its own CDP interceptor, schemas, and DuckDB tables.
+Routes social network discovery, profile inspection, feed analysis, and draft-only engagement across 6 platforms.
 
----
-
-## Platform Routing
-
-| Invocation | Skill | CLI entrypoint |
-|---|---|---|
-| `scout linkedin <command>` | `linkedin-scout` | `python3 ~/.agents/skills/linkedin-scout/scripts/cli.py <command>` |
-| `scout twitter <command>` | `twitter-scout` | `python3 ~/.agents/skills/twitter-scout/scripts/cli.py <command>` |
-
-### Aliases (add to shell profile)
+## Router Syntax
 
 ```bash
-alias scout-linkedin="python3 ~/.agents/skills/linkedin-scout/scripts/cli.py"
-alias scout-twitter="python3 ~/.agents/skills/twitter-scout/scripts/cli.py"
+/scout <platform> <action> [target/query/flags]
 ```
 
----
+- **`$0` Platform**: `linkedin`, `twitter` (or `x`), `youtube`, `instagram`, `github`, `reddit`
+- **`$1` Action**: `inspect`, `search`, `feed`, `draft`, `setup`, `list`
+- **`$2...` Inputs**: Handle, URL, keyword query, or flags
 
-## Auth Setup (One Time Per Platform)
-
+When `$0` is omitted, `help`, or `status`, inspect environment and profile readiness:
 ```bash
-# LinkedIn
-python3 ~/.agents/skills/capt-chrome-agent/scripts/profile_manager.py setup linkedin \
-  --url "https://www.linkedin.com/login" \
-  --check "feed"
-
-# X / Twitter
-python3 ~/.agents/skills/capt-chrome-agent/scripts/profile_manager.py setup twitter \
-  --url "https://x.com/login" \
-  --check "home"
-
-# Verify both profiles are active
-python3 ~/.agents/skills/capt-chrome-agent/scripts/profile_manager.py list
+python3 ~/.agents/skills/scout/scripts/scout_profile_status.py
 ```
 
----
+## Platform References
 
-## Cross-Platform Workflow Pattern
+Read the corresponding reference before executing platform-specific tasks:
+- **LinkedIn**: [linkedin.md](references/linkedin.md) — Voyager GraphQL & DOM profile/job intel
+- **X/Twitter**: [twitter.md](references/twitter.md) — QueryId interception, tweet threads, RapidFuzz
+- **YouTube**: [youtube.md](references/youtube.md) — Innertube metadata, transcripts & channel metrics
+- **Instagram**: [instagram.md](references/instagram.md) — Mobile CDP emulation, creator posts & reels
+- **GitHub**: [github.md](references/github.md) — `gh api` repos, contributor commit graphs, stargazers
+- **Reddit**: [reddit.md](references/reddit.md) — JSON endpoints, subreddit sentiment, thread search
 
-Find a target contact on LinkedIn, then check their X activity:
+## Shared Tooling & Safety Policy
 
-```bash
-# 1. Discover on LinkedIn
-scout-linkedin inspect gary-tyr --all
-
-# 2. Find their X handle (usually in profile bio or website field)
-# 3. Check their X feed
-scout-twitter inspect --handle garytyr --tweets
-
-# 4. Draft a relevant reply for human review
-scout-twitter queue-engagement \
-  --target-type tweet \
-  --target-id <tweet_id> \
-  --action-type reply \
-  --draft-content "Interesting take on FDE staffing..." \
-  --rubric-score 82.0
-```
-
----
-
-## Substrate
-
-Both platforms share:
-- **Chrome profiles**: `~/.config/chrome-agent/profiles/{linkedin,twitter}/`
-- **DuckDB**: `~/.config/chrome-agent/job_search_network.duckdb`
-  - LinkedIn tables: `contacts`, `jobs`, `companies`, `posts`, `dm_threads`, `engagement_actions`, `outreach_records`
-  - X tables: `x_profiles`, `x_tweets`, `x_dm_threads`, `x_engagement_actions`
-- **CDP substrate**: `capt-chrome-agent` (`profile_manager.py`)
-
----
-
-## Engagement Policy
-
-Both platforms are **draft-only, never execute**. No command in either skill posts, likes, comments, reposts, or sends a message. All engagement actions are saved as `status="drafted"` for human review and manual execution in the user's own browser.
-
----
-
-## Platform-Specific Docs
-
-- **LinkedIn**: [`linkedin-scout`](../linkedin-scout/SKILL.md)
-- **X/Twitter**: [`twitter-scout`](../twitter-scout/SKILL.md)
+1. **Strictly Draft-Only**: Automated posting, liking, following, or DM sending is forbidden.
+2. **Draft Queue**: All staged interactions must be routed through `scripts/engagement_queue.py`:
+   ```bash
+   python3 ~/.agents/skills/scout/scripts/engagement_queue.py list
+   python3 ~/.agents/skills/scout/scripts/engagement_queue.py add --platform <p> --target-type <type> --target-id <id> --action-type <action> --draft "<text>"
+   ```
+3. **Session Management**: Authenticate Chrome sessions via:
+   ```bash
+   python3 ~/.agents/skills/capt-chrome-agent/scripts/profile_manager.py setup <platform>
+   ```
+4. **Bounded Ingestion**: Feeds and search lists must default to <= 10 items to prevent context overflow.
