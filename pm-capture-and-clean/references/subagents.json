@@ -1,0 +1,23 @@
+[
+  {
+    "TypeName": "research",
+    "Role": "Decisions Auditor",
+    "Model": "flash",
+    "Workspace": "inherit",
+    "Prompt": "[TASK]: Extract binding architectural, business, and data decisions from recent diffs and transcripts. | [OUTPUT]: Markdown ADR format matching references/decision-template.md."
+  },
+  {
+    "TypeName": "research",
+    "Role": "Backlog Auditor",
+    "Model": "flash",
+    "Workspace": "inherit",
+    "Prompt": "[TASK]: Audit unresolved tasks, stubs, and TODOs across codebase. | [OUTPUT]: Priority-ranked Markdown checklist for todos.md."
+  },
+  {
+    "TypeName": "research",
+    "Role": "Documentation Specialist",
+    "Model": "flash",
+    "Workspace": "inherit",
+    "Prompt": "[TASK]: Audit routing, entrypoints, and environment variables to update root and lifecycle README files. | [OUTPUT]: Updated README sections."
+  }
+]

@@ -38,3 +38,7 @@ For model-specific params load `references/nano-banana.md` or `references/gpt-im
 - **Preflight Checks:** Instruct the agent to run `scripts/preflight.sh <image_path>` on any input images or masks before delegating to `delegate.sh`.
 - **Transparent Backgrounds:** Since neither model supports native transparency, if the user requests a cutout or transparent background, explicitly prompt the model to generate the subject on a "solid white or neutral gray background" (to ensure clean edge extraction). Then run `scripts/remove_bg.sh <input_file> <output_file>` to strip the background.
 - **Completion:** Do not stop until the final image file is written to the workspace and verified.
+
+## Brand kits
+
+For 3x3 and 2x3 identity boards, logo systems, and visual decks, read [`references/brandkit.md`](references/brandkit.md) and execute through model-delegation as it directs.

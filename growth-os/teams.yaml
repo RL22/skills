@@ -1,0 +1,56 @@
+# Sprintz Growth OS — team registry
+# Teams (never "lanes"). Vocabulary: client offers = Sprints; 12-week periods = Cycles; content pushes = Challenges.
+
+system: sprintz-growth-os
+# SPRINTZ_BRAND_DIR defaults to $HOME/Sprintz/brands/sprintz; expand before use.
+version: 1.0.0
+docs: ${SPRINTZ_BRAND_DIR}/docs/growth-os/
+knowledge_base: ${SPRINTZ_BRAND_DIR}/brand-kit/
+vault: RL22/second-brain   # agent-only datastore
+state: supabase-via-os-api  # os.sprintz.agency; agent service token TBD
+
+teams:
+  growth-brand:
+    skill: growth-brand
+    mission: Keep positioning sharp, offers packaged, messaging consistent.
+    contracts: [brand.refine_positioning, brand.research_market, brand.pressure_test, brand.consistency_review]
+    leverages: [product-marketing, brandkit, brainstorming, grill-me]
+    knowledge:
+      - brand-kit/01-brand-strategy.md
+      - brand-kit/02-offers-pricing.md
+      - brand-kit/03-voice-messaging.md
+    human_owned: [pricing changes, brand line, offer ladder structure, public positioning shifts]
+    metrics: [signal-to-messaging-update time, offer close rate, consistency review pass rate]
+
+  growth-content:
+    skill: growth-content
+    mission: Run the content waterfall — one weekly recording into 15+ platform assets.
+    contracts: [content.outline_source, content.script_longform, content.derive_assets, content.schedule_week]
+    leverages: [content-outline, scriptwriting-methodology, copywriting, html-slides, yt-dlp]
+    knowledge:
+      - brands/sprintz/content/system/   # waterfall map, script template
+      - brand-kit/03-voice-messaging.md
+    human_owned: [what gets recorded, what publishes, voice-final edits]
+    metrics: [assets per recording (target 15+), weekly cadence hit rate, recording-to-first-derivative time]
+
+  growth-convert:
+    skill: growth-convert
+    mission: Full stranger-to-booked-call path — site, CRO, outreach, lifecycle.
+    contracts: [convert.teardown, convert.write_page, convert.build_section, convert.test_hypothesis, convert.draft_outreach, convert.funnel_email, convert.newsletter_issue]
+    leverages: [cro, audit-website, copywriting, copy-editing, emails, marketing-psychology, popups, dslg-extract-design, playwright]
+    knowledge:
+      - Sprintz_Design DESIGN.md tokens (canonical)
+      - brand-kit/04-launch-copy.md
+      - brand-kit/05-visual-identity.md
+      - brands/sprintz/docs/offer-funnel/
+    human_owned: [merges/publishes, design-system changes, every send, list sources, pricing mentions]
+    metrics: [call bookings, audit-to-fix cycle time, reply rate, newsletter growth]
+    notes: Delivers the client Sprintz Audit product. Website target = apps/website in sprintz monorepo (supersedes brands/sprintz).
+
+  growth-ops:
+    skill: growth-os
+    mission: Route, digest, log, retro. Orchestration layer.
+    contracts: [ops.route_request, ops.weekly_digest, ops.log_decision, ops.retro]
+    leverages: [dispatching-parallel-agents, verification-before-completion, handoff, triage]
+    human_owned: [priorities, resourcing, cross-team conflicts]
+    metrics: [approval latency, first-pass verification rate]

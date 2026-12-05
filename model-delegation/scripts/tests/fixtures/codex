@@ -32,5 +32,5 @@ if [ "$SANDBOX" = workspace-write ] && [[ "$PROMPT" == *notes.md* ]]; then
   printf 'persisted\n' > "$WORKDIR/notes.md"
   printf 'IMPLEMENT args=%s prompt=%s\n' "$ARGS" "$PROMPT"
 else
-  printf 'READ_ONLY args=%s\n' "$ARGS"
+  printf 'READ_ONLY args=%s openai_key=%s\n' "$ARGS" "${OPENAI_API_KEY:+set}"
 fi

@@ -45,11 +45,11 @@ agy's `generate_image` **inherits the session model tier**. This is the whole re
 | Invocation | Serves |
 |---|---|
 | `agy -p "…generate_image…"` (no `--model`) | NB2-lite default |
-| `agy --model gemini-3.1-pro-high -p "…"` | Nano Banana Pro |
+| `agy --model gemini-4-argon-high -p "…"` | Nano Banana Pro |
 
-The `image` route pins `gemini-3.1-pro-high` for exactly this reason. Omitting it silently downgrades every job in the left column to the lite model — a quiet quality regression with no error.
+The `image` route pins `gemini-4-argon-high` for exactly this reason. Omitting it silently downgrades every job in the left column to the lite model — a quiet quality regression with no error.
 
-Observed: ~725KB output at Pro vs ~118KB on the lite default for comparable prompts. Slug and display name (`"Gemini 3.1 Pro (High)"`) both resolve.
+Observed: ~725KB output at Pro vs ~118KB on the lite default for comparable prompts. Slug and display name (`"Gemini 4 Argon (High)"`) both resolve.
 
 The installed `nanobanana` MCP extension at `~/.gemini/antigravity-cli/plugins/nanobanana` pins Nano Banana 2 and needs `NANOBANANA_API_KEY` — it is **not** what serves this route. agy's `mcpServers` is empty and the tool name is unprefixed.
 

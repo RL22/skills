@@ -4,7 +4,7 @@
 # Works whichever CLI is driving; never delegates a task back to the driver.
 set -uo pipefail
 
-VERSION="1.4.0"
+VERSION="1.5.0"
 SELF="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROUTE_LOOKUP="$SCRIPT_DIR/route_lookup.py"
@@ -395,6 +395,20 @@ else printf '%s: warning - no timeout/gtimeout; running unguarded\n' "$SELF" >&2
 # A function, not inline, so a fallback retry (EXEC/MODEL reassigned) can rebuild
 # CMD for the new executor without duplicating this ~60-line case statement.
 WORKDIR="${DIR:-$PWD}"
+codex_chatgpt_auth() {
+  python3 -c 'import json,sys
+try: sys.exit(0 if json.load(open(sys.argv[1])).get("auth_mode") == "chatgpt" else 1)
+except Exception: sys.exit(1)' "$CODEX_CONFIG_ROOT/auth.json" 2>/dev/null
+}
+AGY_STREAM_JSON=""
+agy_has_stream_json() {
+  if [ -z "$AGY_STREAM_JSON" ]; then
+    AGY_STREAM_JSON=no
+    # the stream-json value, not just the flag: some builds offer only text/json
+    agy --help 2>&1 | grep -- '--output-format' | grep -q 'stream-json' && AGY_STREAM_JSON=yes
+  fi
+  [ "$AGY_STREAM_JSON" = yes ]
+}
 build_cmd() {
 CMD=()
 case "$EXEC" in
@@ -408,6 +422,10 @@ case "$EXEC" in
       write) CMD+=(--dangerously-skip-permissions) ;;            # run on a branch; verify with git status
       image) CMD+=(--dangerously-skip-permissions) ;;            # tool call approval + writes the image file
     esac
+    # stream-json, not text: it is the only place headless agy names a refused
+    # command (a tool step in state ERROR). agy_extract turns it back into text.
+    # Only when this agy build has the flag; older builds reject it outright.
+    agy_has_stream_json && CMD+=(--output-format stream-json)
     CMD+=(--print "$PROMPT")
     ;;
   codex)
@@ -438,7 +456,16 @@ case "$EXEC" in
         fi
       done
     fi
-    CMD=(env "CODEX_HOME=$CODEX_RUNTIME_DIR" codex exec --ephemeral \
+    # codex prefers OPENAI_API_KEY over a ChatGPT login. A stale key inherited from
+    # the environment (e.g. `launchctl setenv`) then 401s every call even though
+    # `codex login status` looks fine, so drop it when auth.json is a ChatGPT login.
+    CODEX_ENV=(env "CODEX_HOME=$CODEX_RUNTIME_DIR")
+    if [ -n "${OPENAI_API_KEY:-}" ] && [ "${DELEGATE_KEEP_OPENAI_API_KEY:-0}" != 1 ] \
+       && codex_chatgpt_auth; then
+      CODEX_ENV=(env -u OPENAI_API_KEY "CODEX_HOME=$CODEX_RUNTIME_DIR")
+      printf '%s: ignoring OPENAI_API_KEY for codex (auth.json is a ChatGPT login; DELEGATE_KEEP_OPENAI_API_KEY=1 keeps it)\n' "$SELF" >&2
+    fi
+    CMD=("${CODEX_ENV[@]}" codex exec --ephemeral \
       --sandbox "$SBX" --skip-git-repo-check --cd "$WORKDIR")
     # config.toml sets model_reasoning_effort=low globally; that is right for interactive
     # use and wrong for a `reason`/`review` delegation, so raise it per task.
@@ -474,11 +501,75 @@ if [ "$MODE" = image ]; then
   IMAGE_MARKER="$DELEGATE_RUN_DIR/image-start"
   : > "$IMAGE_MARKER" || die "could not create image-run marker"
 fi
+# agy stream-json -> reply text on stdout. Refused commands are appended to
+# ERR_FILE as "agy permission denied for command: <cmd>" lines, which
+# error_excerpt (matches "denied") and report_denials both pick up. Input that
+# is not stream-json (older agy, test mocks) passes through unchanged.
+agy_extract() {
+  python3 -c 'import json,sys
+raw = sys.stdin.read()
+resp, denied = None, []
+for line in raw.splitlines():
+    try: d = json.loads(line)
+    except ValueError: continue
+    if not isinstance(d, dict): continue
+    if d.get("event") == "result":
+        resp = (d.get("result") or {}).get("response") or ""
+    step = d.get("step_update") or {}
+    if step.get("state") == "ERROR":
+        info = step.get("tool_info") or {}
+        msg = (info.get("error") or {}).get("message") or ""
+        if "permission" in msg and "denied" in msg:
+            cmd = (info.get("parameters") or {}).get("CommandLine") or info.get("name") or "?"
+            denied.append(cmd.strip().splitlines()[0][:200])
+sys.stdout.write(raw if resp is None else resp)
+if denied:
+    with open(sys.argv[1], "a") as f:
+        for c in dict.fromkeys(denied):
+            f.write("agy permission denied for command: %s\n" % c)' "$ERR_FILE"
+}
+AGY_SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
+DENY_TAG='agy permission denied for command: '
+report_denials() {
+  grep -q "^$DENY_TAG" "$ERR_FILE" 2>/dev/null || return 0
+  printf '%s: agy (headless, no prompt) was refused:\n' "$SELF" >&2
+  grep "^$DENY_TAG" "$ERR_FILE" | sed "s/^$DENY_TAG/  - /" >&2
+  printf '%s: allow a command by adding e.g. "command(du)" to permissions.allow in %s\n' \
+    "$SELF" "$AGY_SETTINGS" >&2
+}
+# A read-only reply that only narrates progress ("I have started the scan, I
+# will review the results...") is not a result, though the executor exits 0.
+# Short replies only, and never one that cites file:line or a code block.
+# Keys on deferral - work named as still running, or results promised later -
+# not on "I will ...", which also opens real answers ("I will report two bugs: ...").
+is_non_answer() {
+  local t="${1//’/\'}" s deferred=0
+  [ "${#t}" -le 600 ] || return 1
+  # a real citation (path.ext:line) or a code block means there is content
+  printf '%s' "$t" | grep -qE '[[:alnum:]_/-]+\.[[:alnum:]]+:[0-9]+|```' && return 1
+  local work='(search|scan|sweep|job|task|command|process|analysis|review|audit|query|crawl)'
+  # Every sentence must defer. One substantive sentence ("Found two bugs.")
+  # makes the reply a partial result, which is still a result.
+  while IFS= read -r s; do
+    [ -n "${s//[[:space:]]/}" ] || continue
+    printf '%s' "$s" | grep -qiE \
+      -e "(i|we)( have|'ve)? (started|begun|kicked off|initiated|launched)( the| a| my)? [a-z -]{0,30}$work" \
+      -e "(i|we)( will|'ll)( now)? (review|report|share|summari[sz]e|provide|send|return|post|analy[sz]e|go over)( back)?( on)? (the|my|these|those|its) (results|findings|output|matches|hits)" \
+      -e "(as soon as|once|when) (the|my|this|that) [a-z -]{0,30}$work [a-z -]{0,15}(completes|finishes|is done|is complete|returns|comes back)" \
+      -e "(the|my) [a-z -]{0,20}$work is (still |now )?(running|in progress|underway|ongoing)" \
+      -e "(the )?(results|findings|output) (will|should) (follow|come|arrive|be (shared|posted|reported|ready))" \
+      || return 1
+    deferred=1
+  done < <(printf '%s\n' "$t" | perl -pe 's/([.!?;])\s+/$1\n/g')
+  [ "$deferred" -eq 1 ]
+}
 run_once() {
   RETRIES=0
   while :; do
     if [ "$EXEC" = agy ]; then
       OUT="$($GUARD "${CMD[@]}" 2>"$ERR_FILE" </dev/null)"; RC=$?
+      # A parser failure must not cost the reply: keep raw stdout, log why.
+      PARSED="$(printf '%s' "$OUT" | agy_extract 2>>"$ERR_FILE")" && OUT="$PARSED"
     else
       OUT="$(printf '%s' "$PROMPT" | $GUARD "${CMD[@]}" 2>"$ERR_FILE")"; RC=$?
     fi
@@ -501,6 +592,8 @@ if [ "$MODE" != image ] && [ -n "$FB_EXEC" ]; then
   FAILED=0
   [ "$RC" -eq 124 ] && FAILED=1
   [ -z "${OUT//[[:space:]]/}" ] && FAILED=1
+  { [ "$MODE" = read ] || [ "$MODE" = web ]; } && [ "$RC" -eq 0 ] \
+    && is_non_answer "$OUT" && FAILED=1
   # Fallback only ever applies to bulk/cheap (non-judgment, output-is-consumed
   # tasks - see routes.json), so landing on the driver's own CLI here is normal
   # fan-out, not self-delegation; rule 1's judge-only guard doesn't apply. Still
@@ -605,8 +698,29 @@ if [ "$MODE" = image ] && [ "$RC" -eq 0 ]; then
 }IMAGE: $ART"
   else
     printf '%s: %s reported success but no image file was found\n' "$SELF" "$EXEC" >&2
+    printf 'error: %s wrote no image file\n' "$EXEC" >> "$ERR_FILE"
+    report_denials
+    [ "$JSON" -eq 1 ] && emit_json_failure $EX_EMPTY
     exit $EX_EMPTY
   fi
+fi
+
+# True when an escalated write task wrote at least one file its prompt named.
+candidates_written() {
+  local f fp mt
+  [ -n "${ESCALATED_FROM:-}" ] && [ "${#CANDIDATES[@]}" -gt 0 ] || return 1
+  for f in "${CANDIDATES[@]}"; do
+    fp="$f"; case "$f" in /*) : ;; *) fp="$WORKDIR/$f" ;; esac
+    [ -e "$fp" ] || continue
+    mt="$(file_mtime "$fp")"
+    [ -n "$mt" ] && [ "$mt" -ge "$START" ] && return 0
+  done
+  return 1
+}
+
+# A write run can finish silently: the file it promised is the result.
+if [ -z "${OUT//[[:space:]]/}" ] && [ "$RC" -eq 0 ] && candidates_written; then
+  OUT="(no reply; wrote: ${CANDIDATES[*]})"
 fi
 
 if [ -z "${OUT//[[:space:]]/}" ]; then
@@ -618,6 +732,7 @@ if [ -z "${OUT//[[:space:]]/}" ]; then
     printf '%s: %s failed (rc=%s) with no output. stderr:\n' "$SELF" "$EXEC" "$RC" >&2
   fi
   grep -iE 'error|denied|limit|quota|auth|refus' "$ERR_FILE" | tail -5 >&2 || tail -10 "$ERR_FILE" >&2
+  report_denials
   if [ "$JSON" -eq 1 ]; then
     [ "$RC" -eq 0 ] && emit_json_failure $EX_EMPTY
     emit_json_failure "$RC"
@@ -626,23 +741,28 @@ if [ -z "${OUT//[[:space:]]/}" ]; then
   exit "$RC"
 fi
 
+# ---------- non-answer ----------
+# Exit 0 with a progress note is the most dangerous failure shape: it looks like
+# success. Classify it like empty output (EX_EMPTY), with the note as evidence.
+if { [ "$MODE" = read ] || [ "$MODE" = web ]; } && [ "$RC" -eq 0 ] && is_non_answer "$OUT"; then
+  printf '%s: %s returned a progress note, not a result (treated as failure):\n  %s\n' \
+    "$SELF" "$EXEC" "${OUT:0:300}" >&2
+  printf 'error: non-answer from %s: %s\n' "$EXEC" "${OUT:0:300}" >> "$ERR_FILE"
+  report_denials
+  [ "$JSON" -eq 1 ] && emit_json_failure $EX_EMPTY
+  exit $EX_EMPTY
+fi
+# A usable reply can still be partial if some commands were refused - say so.
+report_denials
+
 # ---------- post-run artifact check ----------
 # If the task was promoted to write mode because the prompt promised to write files,
 # verify that it actually did. If no candidate file was written, fail the job.
-if [ -n "${ESCALATED_FROM:-}" ] && [ "$RC" -eq 0 ] && [ "${#CANDIDATES[@]}" -gt 0 ]; then
-  UNWRITTEN=1
-  for f in "${CANDIDATES[@]}"; do
-    fp="$f"; case "$f" in /*) : ;; *) fp="$WORKDIR/$f" ;; esac
-    if [ -e "$fp" ]; then
-      mt="$(file_mtime "$fp")"
-      [ -n "$mt" ] && [ "$mt" -ge "$START" ] && UNWRITTEN=0
-    fi
-  done
-  if [ "$UNWRITTEN" -eq 1 ]; then
-    printf '%s: %s reported success but named output [%s] was not written\n' \
-      "$SELF" "$TASK" "${CANDIDATES[*]}" >&2
-    exit $EX_EMPTY
-  fi
+if [ -n "${ESCALATED_FROM:-}" ] && [ "$RC" -eq 0 ] && [ "${#CANDIDATES[@]}" -gt 0 ] \
+   && ! candidates_written; then
+  printf '%s: %s reported success but named output [%s] was not written\n' \
+    "$SELF" "$TASK" "${CANDIDATES[*]}" >&2
+  exit $EX_EMPTY
 fi
 
 if [ "$DIGEST" -eq 1 ] && [ "${#OUT}" -gt "$DIGEST_WARN" ]; then
@@ -655,6 +775,8 @@ if [ "$JSON" -eq 1 ]; then
   # ships with error:null. Only a clean RC=0 gets a null error.
   JSON_ERR=""
   [ "$RC" -eq 0 ] || JSON_ERR="$(error_excerpt)"
+  # A successful reply with refused commands may be partial: surface them.
+  [ "$RC" -eq 0 ] && JSON_ERR="$(grep "^$DENY_TAG" "$ERR_FILE" 2>/dev/null)"
   printf '%s' "$OUT" | python3 -c 'import json,sys
 e,m,t,d,rc,efrom,fb,err = sys.argv[1:9]
 print(json.dumps({"success": rc=="0","executor":e,"model":m,"task":t,

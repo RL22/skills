@@ -249,4 +249,159 @@ OUT="$(python3 "$LOOKUP" --task bulk)" || fail "shipped routes.json failed --tas
 [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" -eq 6 ] || fail "route_lookup.py --task must emit exactly 6 lines"
 pass "shipped routes.json validates and both output contracts hold"
 
+# 17. A read-only reply that only narrates progress exits 0 but is not a result:
+#     classified EX_EMPTY (3) with the note as evidence, not passed off as success.
+STUB="I have started the workspace-wide scan for any remaining references. I will review the results as soon as the search completes."
+set +e
+OUT="$(MOCK_AGY_REPLY="$STUB" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --json --dir "$WORKDIR" \
+  stub-test 2>"$TEST_ROOT/stub.err")"
+RC=$?
+set -e
+[ "$RC" -eq 3 ] || fail "progress-note reply returned $RC instead of 3"
+printf '%s' "$OUT" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert d["success"] is False
+assert d["text"] is None
+assert "non-answer" in d["error"]
+' || fail "non-answer JSON failure envelope"
+grep -q "progress note, not a result" "$TEST_ROOT/stub.err" || fail "non-answer was not reported"
+# Other phrasings of the same non-answer, incl. curly apostrophes and a timestamp.
+for stub in "I’ll now review the results once the scan finishes." \
+            "The scan is running; results will follow at 10:30." \
+            "We have kicked off the audit and will share the findings when the audit is done."; do
+  set +e
+  MOCK_AGY_REPLY="$stub" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+    DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --dir "$WORKDIR" \
+    stub-variant >/dev/null 2>&1
+  RC=$?
+  set -e
+  [ "$RC" -eq 3 ] || fail "progress-note variant returned $RC instead of 3: $stub"
+done
+assert_no_runtime
+pass "progress-note reply is a failure, not a silent success"
+
+# 18. A non-answer is a fallback trigger like empty output: with a non-claude
+#     driver, bulk retries once on claude and succeeds.
+OUT="$(MOCK_AGY_REPLY="$STUB" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=codex "$ROUTER" --task bulk --no-auto-escalate --json --dir "$WORKDIR" \
+  stub-fallback-test 2>/dev/null)" || fail "non-answer did not fall back"
+printf '%s' "$OUT" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert d["success"] is True and d["fallback_used"] is True and d["executor"] == "claude"
+' || fail "non-answer fallback envelope"
+assert_no_runtime
+pass "non-answer triggers the evaluated fallback"
+
+# 19. Short real answers are not mistaken for progress notes.
+for reply in "NONE FOUND" "I will flag one hit: src/app.ts:42 still points at the old path." \
+             "Found 2 references in README.md; both already updated." \
+             "I will report two bugs: the parser drops the last line, and the retry never resets." \
+             "The lock is released once the request completes." \
+             "Found two bugs. The scan is still running."; do
+  OUT="$(MOCK_AGY_REPLY="$reply" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+    DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --dir "$WORKDIR" \
+    short-answer 2>/dev/null)" || fail "short real answer rejected: $reply"
+  [ "$OUT" = "$reply" ] || fail "short real answer altered: $OUT"
+done
+assert_no_runtime
+pass "short real answers pass the non-answer check"
+
+# 20. codex ignores an inherited OPENAI_API_KEY when auth.json is a ChatGPT
+#     login (a stale key 401s every call), keeps it for API-key logins, and
+#     DELEGATE_KEEP_OPENAI_API_KEY=1 overrides.
+CHATGPT_HOME="$TEST_ROOT/codex-chatgpt"; APIKEY_HOME="$TEST_ROOT/codex-apikey"
+mkdir -p "$CHATGPT_HOME" "$APIKEY_HOME"
+printf '{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{}}\n' > "$CHATGPT_HOME/auth.json"
+printf '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test"}\n' > "$APIKEY_HOME/auth.json"
+codex_key_seen() {  # $1 = CODEX_HOME, rest = extra env
+  local home="$1"; shift
+  env "$@" OPENAI_API_KEY=sk-stale PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+    CODEX_HOME="$home" DELEGATE_DRIVER=claude "$ROUTER" --task reason \
+    --no-auto-escalate --dir "$WORKDIR" key-test 2>"$TEST_ROOT/key.err"
+}
+OUT="$(codex_key_seen "$CHATGPT_HOME")" || fail "chatgpt-login codex call"
+[[ "$OUT" == *"openai_key="* && "$OUT" != *"openai_key=set"* ]] || fail "stale key reached codex on a ChatGPT login: $OUT"
+grep -q "ignoring OPENAI_API_KEY" "$TEST_ROOT/key.err" || fail "dropped key was not announced"
+OUT="$(codex_key_seen "$APIKEY_HOME")" || fail "api-key codex call"
+[[ "$OUT" == *"openai_key=set"* ]] || fail "API-key login lost its key"
+OUT="$(codex_key_seen "$CHATGPT_HOME" DELEGATE_KEEP_OPENAI_API_KEY=1)" || fail "keep-key override call"
+[[ "$OUT" == *"openai_key=set"* ]] || fail "DELEGATE_KEEP_OPENAI_API_KEY=1 did not keep the key"
+assert_no_runtime
+pass "codex drops a stale OPENAI_API_KEY only on ChatGPT logins"
+
+# 21. agy stream-json: the reply comes from the result event, and a refused
+#     command is named on stderr and in the JSON error, with the allow-list path.
+DENIED_STEP='{"event":"step_update","step_update":{"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"du -sh ."},"error":{"type":"TOOL_ERROR","message":"permission check failed for command \"du -sh .\": user denied permission to run command"}}}}'
+STREAM_EMPTY="$DENIED_STEP"$'\n''{"event":"result","result":{"status":"SUCCESS","response":""}}'
+set +e
+OUT="$(MOCK_AGY_STREAM="$STREAM_EMPTY" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --json --dir "$WORKDIR" \
+  denied-test 2>"$TEST_ROOT/denied.err")"
+RC=$?
+set -e
+[ "$RC" -eq 3 ] || fail "denied-and-empty agy run returned $RC instead of 3"
+printf '%s' "$OUT" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert d["success"] is False and "du -sh ." in d["error"]
+' || fail "denied command missing from JSON error"
+grep -q -- "  - du -sh \." "$TEST_ROOT/denied.err" || fail "denied command not listed on stderr"
+grep -q "antigravity-cli/settings.json" "$TEST_ROOT/denied.err" || fail "allow-list path not given"
+STREAM_OK="$DENIED_STEP"$'\n''{"event":"result","result":{"status":"SUCCESS","response":"NONE FOUND"}}'
+OUT="$(MOCK_AGY_STREAM="$STREAM_OK" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --dir "$WORKDIR" \
+  partial-test 2>"$TEST_ROOT/partial.err")" || fail "stream-json success rejected"
+[ "$OUT" = "NONE FOUND" ] || fail "stream-json reply not extracted: $OUT"
+grep -q -- "  - du -sh \." "$TEST_ROOT/partial.err" || fail "partial result did not warn about the refused command"
+OUT="$(MOCK_AGY_STREAM="$STREAM_OK" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --json --dir "$WORKDIR" \
+  partial-json 2>/dev/null)" || fail "stream-json partial JSON run"
+printf '%s' "$OUT" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert d["success"] is True and d["text"] == "NONE FOUND"
+assert d["error"] and "du -sh ." in d["error"]
+' || fail "partial success JSON must carry the refused command in error"
+# An image run whose tool was refused: no artifact, but the refusal is named
+# and --json still gets an envelope.
+set +e
+OUT="$(MOCK_AGY_STREAM="$STREAM_EMPTY" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=claude "$ROUTER" --task image --json --dir "$WORKDIR" \
+  denied-image 2>"$TEST_ROOT/img.err")"
+RC=$?
+set -e
+[ "$RC" -eq 3 ] || fail "refused image run returned $RC instead of 3"
+printf '%s' "$OUT" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert d["success"] is False and "du -sh ." in d["error"]
+' || fail "refused image run JSON envelope"
+grep -q -- "  - du -sh \." "$TEST_ROOT/img.err" || fail "refused image run did not name the command"
+assert_no_runtime
+pass "agy stream-json reply extraction and refused-command reporting"
+
+# 22. An agy build without --output-format is not passed the flag (it would
+#     reject it) and its plain-text reply still comes through.
+OUT="$(MOCK_AGY_OLD=1 MOCK_AGY_REPLY="NONE FOUND" PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" \
+  DELEGATE_DRIVER=claude "$ROUTER" --task bulk --no-auto-escalate --dir "$WORKDIR" \
+  old-agy 2>/dev/null)" || fail "older agy build broke"
+[ "$OUT" = "NONE FOUND" ] || fail "older agy reply altered: $OUT"
+DRY="$(MOCK_AGY_OLD=1 PATH="$FIXTURES:$PATH" DELEGATE_DRIVER=claude "$ROUTER" --task bulk --dry-run x)"
+[[ "$DRY" != *"--output-format"* ]] || fail "older agy was passed --output-format"
+DRY="$(MOCK_AGY_TEXTJSON=1 PATH="$FIXTURES:$PATH" DELEGATE_DRIVER=claude "$ROUTER" --task bulk --dry-run x)"
+[[ "$DRY" != *"--output-format"* ]] || fail "text/json-only agy was passed stream-json"
+DRY="$(PATH="$FIXTURES:$PATH" DELEGATE_DRIVER=claude "$ROUTER" --task bulk --dry-run x)"
+[[ "$DRY" == *"--output-format stream-json"* ]] || fail "current agy was not passed --output-format"
+assert_no_runtime
+pass "stream-json flag only when the agy build supports it"
+
+# 23. A promoted write run that creates its named file but replies with nothing
+#     succeeds - the file is the result - instead of failing as empty output.
+rm -f "$WORKDIR/silent.md"
+OUT="$(MOCK_AGY_WRITE=silent.md MOCK_AGY_STREAM='{"event":"result","result":{"status":"SUCCESS","response":""}}' \
+  PATH="$FIXTURES:$PATH" TMPDIR="$RUNTIME_ROOT" DELEGATE_DRIVER=claude "$ROUTER" --task bulk \
+  --dir "$WORKDIR" 'Map the tree and save the result to silent.md' 2>/dev/null)" \
+  || fail "silent write run with its file written was failed"
+[[ "$OUT" == *"wrote: silent.md"* ]] || fail "silent write run did not report the file: $OUT"
+assert_no_runtime
+pass "silent write run counts its written file as the result"
+
 printf 'PASS: %s regression groups\n' "$PASS"

@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+# MOCK_AGY_OLD=1 impersonates a build without --output-format.
+if [ "${1:-}" = --help ]; then
+  if [ "${MOCK_AGY_TEXTJSON:-0}" = 1 ]; then
+    printf '  --output-format  Output format for print mode (text, json)\n'
+  elif [ "${MOCK_AGY_OLD:-0}" != 1 ]; then
+    printf '  --output-format  Output format for print mode (text, json, stream-json)\n'
+  fi
+  exit 0
+fi
+
 WORKDIR="$PWD"
 while [ $# -gt 0 ]; do
   case "$1" in
     --add-dir) WORKDIR="${2:-}"; shift 2 ;;
+    --output-format)
+      [ "${MOCK_AGY_OLD:-0}" = 1 ] && { printf 'unknown flag: --output-format\n' >&2; exit 2; }
+      shift 2 ;;
     *) shift ;;
   esac
 done
@@ -13,6 +26,13 @@ if [ "${MOCK_AGY_FAIL_RC:-0}" -ne 0 ]; then
   printf 'mock agy failure\n' >&2
   exit "$MOCK_AGY_FAIL_RC"
 fi
+
+# MOCK_AGY_WRITE=<file>: write it into --add-dir (a silent write run).
+[ -n "${MOCK_AGY_WRITE:-}" ] && printf 'written\n' > "$WORKDIR/$MOCK_AGY_WRITE"
+
+# Canned stream-json transcript (NDJSON) or plain reply, exit 0.
+if [ -n "${MOCK_AGY_STREAM:-}" ]; then printf '%s\n' "$MOCK_AGY_STREAM"; exit 0; fi
+if [ -n "${MOCK_AGY_REPLY:-}" ]; then printf '%s\n' "$MOCK_AGY_REPLY"; exit 0; fi
 
 printf 'png\n' > "$WORKDIR/fast.png"
 printf 'generated\n'
